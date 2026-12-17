@@ -97,6 +97,23 @@ def main():
     # RSL-RL 3.x Logger обращается к env.cfg, которого нет в RSLRLBraxWrapper
     brax_env.cfg = {}
 
+    # shortcut: zero out non-finite rewards, root cause in MJX/pick.py not found
+    # upgrade path: trace which tensor goes non-finite and fix it at the source
+    nonfinite_rewards = {"count": 0}
+    _orig_step = brax_env.step
+
+    def _guarded_step(actions):
+        obs, rewards, dones, extras = _orig_step(actions)
+        bad = ~torch.isfinite(rewards)
+        if bad.any():
+            if nonfinite_rewards["count"] == 0:
+                print("Guard: нечисловая награда заменена на 0 (первое срабатывание)")
+            nonfinite_rewards["count"] += int(bad.sum().item())
+            rewards = torch.where(bad, torch.zeros_like(rewards), rewards)
+        return obs, rewards, dones, extras
+
+    brax_env.step = _guarded_step
+
     cfg_dict = build_runner_cfg(raw_env.observation_size)
     cfg_dict["seed"] = args.seed
     cfg_dict["max_iterations"] = args.max_iters
@@ -128,6 +145,7 @@ def main():
 
     print()
     print("=" * 60)
+    print(f"  Guard: заменено нечисловых наград: {nonfinite_rewards['count']}")
     print(f"  Обучение завершено за {elapsed:.0f} с ({elapsed / 60:.1f} мин)")
     print(f"  Логи и чекпоинты: {log_dir}")
     print("=" * 60)
