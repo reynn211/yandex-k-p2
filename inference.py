@@ -18,6 +18,7 @@ from device_utils import (
 import jax
 import mujoco
 import mujoco.viewer
+from mujoco import mjx
 import numpy as np
 import torch
 from mujoco_playground import registry, wrapper_torch
@@ -45,9 +46,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42,
                         help="Random seed (default: 42)")
     parser.add_argument("--cube_x", type=float, default=None,
-                        help="Начальная позиция куба по оси X (по умолчанию — случайная)")
+                        help="Смещение куба по оси X от домашней позиции (по умолчанию — случайное)")
     parser.add_argument("--cube_y", type=float, default=None,
-                        help="Начальная позиция куба по оси Y (по умолчанию — случайная)")
+                        help="Смещение куба по оси Y от домашней позиции (по умолчанию — случайное)")
     parser.add_argument("--obs_noise", type=float, default=0.0,
                         help="Стандартное отклонение гауссовского шума, "
                              "добавляемого к наблюдениям на каждом шаге "
@@ -122,19 +123,28 @@ def build_runner(checkpoint_path: str, device: str) -> OnPolicyRunner:
     return runner
 
 
-def _override_cube_pos(state, cube_x, cube_y):
+def _override_cube_pos(env, state, cube_x, cube_y):
     """Переопределяет начальную позицию куба в состоянии среды.
 
+    cube_x/cube_y — смещения от домашней позиции куба (env._init_obj_pos),
+    как в env.reset, где позиция = домашняя + равномерное смещение.
     Куб — freejoint после 9 DOF руки (7 arm + 2 gripper).
     qpos индексы: 9 = x, 10 = y.
     """
+    # Зависит от приватных атрибутов env (_init_obj_pos, _mjx_model, _get_obs):
+    # они есть в установленном pick.py, но не являются публичным API.
+    home = np.array(env._init_obj_pos)
     qpos = state.data.qpos
     if cube_x is not None:
-        qpos = qpos.at[..., 9].set(cube_x)
+        qpos = qpos.at[..., 9].set(home[0] + cube_x)
     if cube_y is not None:
-        qpos = qpos.at[..., 10].set(cube_y)
+        qpos = qpos.at[..., 10].set(home[1] + cube_y)
     data = state.data.replace(qpos=qpos)
-    return state.replace(data=data)
+    # Пересчитываем кинематику и наблюдение: иначе первое действие
+    # выбирается по куб-позиции, которую уже заменили.
+    data = mjx.forward(env._mjx_model, data)
+    obs = env._get_obs(data, state.info)
+    return state.replace(data=data, obs=obs)
 
 
 def rollout_single_episode(env, policy, rng, episode_length, is_dict_obs,
@@ -144,7 +154,7 @@ def rollout_single_episode(env, policy, rng, episode_length, is_dict_obs,
     (trajectory, total_reward, grasped, success, final_pos_err)."""
     state = jit_reset(rng)
     if cube_x is not None or cube_y is not None:
-        state = _override_cube_pos(state, cube_x, cube_y)
+        state = _override_cube_pos(env, state, cube_x, cube_y)
 
     trajectory = [state]
     total_reward = 0.0
@@ -196,7 +206,7 @@ def run_interactive(env, policy, args, env_cfg, is_dict_obs):
             rng = jax.random.PRNGKey(args.seed + ep)
             state = jit_reset(rng)
             if args.cube_x is not None or args.cube_y is not None:
-                state = _override_cube_pos(state, args.cube_x, args.cube_y)
+                state = _override_cube_pos(env, state, args.cube_x, args.cube_y)
             total_reward = 0.0
             max_cube_z = _cube_z(state)
             final_pos_err = _pos_err(state)
