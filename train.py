@@ -83,7 +83,6 @@ def main():
 
     env_cfg = registry.get_default_config(ENV_NAME)
     apply_mjx_overrides_to_playground_cfg(env_cfg)
-    with env_cfg.unlocked(): env_cfg.reward_config.scales.robot_target_qpos = 30.0  # experiment line, revert after launch
     raw_env = registry.load(ENV_NAME, config=env_cfg)
 
     brax_env = wrapper_torch.RSLRLBraxWrapper(
